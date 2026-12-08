@@ -72,7 +72,7 @@
   <div class="card">
     <label>1 • Envie o arquivo XML</label>
     <div class="drop" id="dropZone" onclick="document.getElementById('file').click()">
-      <strong id="dropText">📂 Clique ou arraste seu XML aqui</strong><br><small>Também pode soltar o arquivo direto nessa caixa</small>
+      <strong id="dropText">📂 Clique ou arraste seu XML aqui</strong><br><small>No modo Lote, pode adicionar vários de uma vez ou um por um</small>
     </div>
     <input type="file" id="file" accept=".xml" multiple style="display:none">
     <div id="nomeArquivo" style="font-size:12px;margin-top:8px;white-space:pre-line"></div>
@@ -104,7 +104,7 @@
 </div>
 <script>
 let abaAtual='ind', arquivos=[];
-function setAba(aba){ abaAtual=aba; document.getElementById('tabInd').className=aba==='ind'?'active':''; document.getElementById('tabLote').className=aba==='lote'?'active':''; document.getElementById('file').multiple=aba==='lote'; document.getElementById('nomeArquivo').innerText=''; arquivos=[]; updateSteps(); }
+function setAba(aba){ abaAtual=aba; document.getElementById('tabInd').className=aba==='ind'?'active':''; document.getElementById('tabLote').className=aba==='lote'?'active':''; document.getElementById('file').multiple=aba==='lote'; arquivos=[]; atualizarLista(); }
 function updateSteps(){
   const temArq = arquivos.length>0;
   const temPerc = getPerc()!==null && !isNaN(getPerc());
@@ -117,8 +117,48 @@ function updateSteps(){
 const drop = document.getElementById('dropZone');
 ['dragenter','dragover'].forEach(ev=> drop.addEventListener(ev, e=>{ e.preventDefault(); drop.classList.add('over'); document.getElementById('dropText').innerText='Solte aqui! 👇'; }));
 ['dragleave','drop'].forEach(ev=> drop.addEventListener(ev, e=>{ e.preventDefault(); drop.classList.remove('over'); document.getElementById('dropText').innerText='📂 Clique ou arraste seu XML aqui'; }));
-drop.addEventListener('drop', e=>{ const files=[...e.dataTransfer.files].filter(f=>f.name.toLowerCase().endsWith('.xml')); if(files.length){ arquivos=files; document.getElementById('nomeArquivo').innerText=arquivos.map(f=>f.name+' - '+(f.size/1024).toFixed(1)+' KB').join('\n'); gerarPrevia(); updateSteps(); } });
-document.getElementById('file').addEventListener('change',e=>{ arquivos=[...e.target.files]; document.getElementById('nomeArquivo').innerText=arquivos.map(f=>f.name+' - '+(f.size/1024).toFixed(1)+' KB').join('\n'); if(arquivos.length>0) gerarPrevia(); updateSteps(); });
+drop.addEventListener('drop', e=>{ adicionar([...e.dataTransfer.files]); });
+document.getElementById('file').addEventListener('change',e=>{ adicionar([...e.target.files]); e.target.value=''; });
+function adicionar(novos){
+  const xmls=novos.filter(f=>f.name.toLowerCase().endsWith('.xml'));
+  if(!xmls.length) return;
+  if(abaAtual==='ind'){ arquivos=[xmls[0]]; }
+  else {
+    // soma aos que já estão na lista; mesmo nome substitui o anterior
+    const mapa=new Map(arquivos.map(f=>[f.name,f]));
+    xmls.forEach(f=>mapa.set(f.name,f));
+    if(mapa.size>500){ alert('Máximo 500 arquivos no lote'); return; }
+    arquivos=[...mapa.values()];
+  }
+  atualizarLista();
+}
+function atualizarLista(){
+  const box=document.getElementById('nomeArquivo'); box.textContent='';
+  if(abaAtual==='lote'&&arquivos.length){
+    const topo=document.createElement('div'); topo.innerHTML='<b>'+arquivos.length+' arquivo(s) no lote</b> ';
+    topo.appendChild(botao('Limpar tudo',()=>{ arquivos=[]; atualizarLista(); }));
+    box.appendChild(topo);
+  }
+  arquivos.forEach((f,i)=>{
+    const linha=document.createElement('div'); linha.textContent=f.name+' - '+(f.size/1024).toFixed(1)+' KB ';
+    linha.appendChild(botao('✕ remover',()=>{ arquivos.splice(i,1); atualizarLista(); }));
+    box.appendChild(linha);
+  });
+  if(arquivos.length) gerarPrevia(); else document.getElementById('previaCard').style.display='none';
+  updateSteps();
+}
+function botao(texto,acao){
+  const b=document.createElement('button'); b.type='button'; b.textContent=texto;
+  b.style.cssText='border:0;background:none;color:#DC2626;cursor:pointer;font-size:12px;font-weight:700';
+  b.onclick=acao; return b;
+}
+// Lê e grava byte a byte: acentos saem exatamente como no arquivo original
+async function lerXml(f){
+  const bytes=new Uint8Array(await f.arrayBuffer()); let t='';
+  for(let i=0;i<bytes.length;i+=8192) t+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+  return t;
+}
+function paraBytes(t){ return Uint8Array.from(t,c=>c.charCodeAt(0)); }
 function formatar(v){ return 'R$ '+v.toFixed(2).replace('.',','); }
 function calc(v,perc){ return parseFloat((v * (1 + perc/100)).toFixed(10)); }
 function tagsDoModo(){
@@ -150,8 +190,8 @@ function detectarTipo(texto){
 async function gerarPrevia(){
   const perc=getPerc();
   if(perc===null||isNaN(perc)){ document.getElementById('previaCard').style.display='none'; updateSteps(); return; }
-  const texto=await arquivos[0].text(); const linhas=texto.split('\n'); const tags=tagsDoModo(); let tbody='',dif=0,count=0;
-  linhas.forEach((linha,idx)=>{ tags.forEach(tag=>{ const re=new RegExp(`<ans:${tag}>([\\d.,]+)<\\/ans:${tag}>`,'g'); let m; while((m=re.exec(linha))!==null){ const originalStr=m[1]; const original=parseFloat(originalStr); const novo=calc(original,perc); const novoFormatado=formatarComoOriginal(originalStr,novo); tbody+=`<tr><td><b>ans:${tag}</b></td><td>${formatar(original)}</td><td><b>→ ${formatar(parseFloat(novoFormatado))}</b></td><td>#${idx+1}</td></tr>`; dif+=(parseFloat(novoFormatado)-original); count++; } }); });
+  const texto=await lerXml(arquivos[0]); const linhas=texto.split('\n'); const tags=tagsDoModo(); let tbody='',dif=0,count=0;
+  linhas.forEach((linha,idx)=>{ tags.forEach(tag=>{ const re=new RegExp(`<ans:${tag}>([\\d.,]+)<\\/ans:${tag}>`,'g'); let m; while((m=re.exec(linha))!==null){ const originalStr=m[1]; const original=parseFloat(originalStr); const novo=calc(original,perc); const novoFormatado=formatarComoOriginal(originalStr,novo); tbody+=`<tr><td><b>ans:${tag}</b></td><td>${formatar(original)}</td><td><b>→ ${formatar(parseFloat(novoFormatado))}</b></td><td>#${idx+1}</td></tr>`; if(tag==='valorTotalGeral'||tag==='valorProcedimento') dif+=(parseFloat(novoFormatado)-original); count++; } }); });
   document.getElementById('tbody').innerHTML=tbody;
   document.getElementById('totalElem').innerText=count;
   document.getElementById('totalPerc').innerText='+'+String(perc).replace('.',',')+'%';
@@ -185,19 +225,19 @@ async function processar(){
   if(arquivos.length===0){ alert('Selecione um arquivo primeiro'); return; }
   if(abaAtual==='lote'&&arquivos.length>500){ alert('Máximo 500 arquivos no lote'); return; }
   if(abaAtual==='ind'){
-    const texto=await arquivos[0].text();
+    const texto=await lerXml(arquivos[0]);
     const novo=aplicarEmTexto(texto,perc);
     baixar(novo, arquivos[0].name);
   } else {
     if(!window.JSZip){ const s=document.createElement('script'); s.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js'; document.head.appendChild(s); await new Promise(r=>s.onload=r); }
     const zip=new JSZip();
-    for(let f of arquivos){ const texto=await f.text(); zip.file(f.name, aplicarEmTexto(texto,perc)); }
+    for(let f of arquivos){ const texto=await lerXml(f); zip.file(f.name, paraBytes(aplicarEmTexto(texto,perc))); }
     const blob=await zip.generateAsync({type:'blob'});
     const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='xmls_reajustados.zip'; a.click();
   }
   document.getElementById('step3').className='step done';
 }
-function baixar(conteudo,nome){ const blob=new Blob([conteudo],{type:'application/xml'}); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=nome; a.click(); }
+function baixar(conteudo,nome){ const blob=new Blob([paraBytes(conteudo)],{type:'application/xml'}); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=nome; a.click(); }
 updateSteps();
 </script><!-- TRAVA DE SENHA -->
 <div id="tela-senha" style="position:fixed;inset:0;background:#0f172a;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:sans-serif;color:white;padding:20px;text-align:center">
